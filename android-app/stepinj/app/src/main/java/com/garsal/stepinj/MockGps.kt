@@ -49,6 +49,14 @@ object MockStato {
      * che azzererebbe il countdown di un giro che sta lavorando.
      */
     val punti = MutableStateFlow<List<Punto>>(emptyList())
+
+    // ── 🚶 A spasso (v1.12.0) ──
+    /** Il mock in corso segue le strade invece dell'elenco. */
+    val aSpasso = MutableStateFlow(false)
+    /** Dove si è adesso a spasso, `null` se non ci si è. */
+    val posizione = MutableStateFlow<Punto?>(null)
+    /** La strada appena fatta, per disegnarla sulla mappa. */
+    val traccia = MutableStateFlow<List<Punto>>(emptyList())
 }
 
 /** Una lista di coordinate con un nome. L'id non cambia rinominandola. */
@@ -70,6 +78,8 @@ object MockGps {
     private const val CHIAVE_ATTIVA = "mock_lista_attiva"
     private const val CHIAVE_MODIFICA = "mock_modifica"
     private const val CHIAVE_METRI = "mock_metri"
+    private const val CHIAVE_PARTENZA = "spasso_partenza"
+    private const val CHIAVE_MINUTI_SPASSO = "spasso_minuti"
 
     /** Quanto dura un giro se nessuno l'ha ancora deciso. */
     const val SECONDI_DI_PARTENZA = 5
@@ -113,6 +123,21 @@ object MockGps {
     // sarebbero due giri diversi per lo stesso tocco.
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // ── 🚶 A spasso ──────────────────────────────────────────────────────────
+    fun leggiPartenza(ctx: Context): Punto? =
+        prefs(ctx).getString(CHIAVE_PARTENZA, null)?.let { puntoDa(it) }
+
+    fun salvaPartenza(ctx: Context, p: Punto) {
+        prefs(ctx).edit().putString(CHIAVE_PARTENZA, p.chiave()).apply()
+    }
+
+    fun leggiMinutiSpasso(ctx: Context): Int =
+        prefs(ctx).getInt(CHIAVE_MINUTI_SPASSO, 30).coerceIn(1, 600)
+
+    fun salvaMinutiSpasso(ctx: Context, minuti: Int) {
+        prefs(ctx).edit().putInt(CHIAVE_MINUTI_SPASSO, minuti.coerceIn(1, 600)).apply()
+    }
 
     /**
      * Le liste, nell'ordine in cui sono state create. Una riga «id\tnome».
@@ -528,19 +553,19 @@ object MockGps {
      * IllegalArgumentException che non nomina il campo mancante. È il primo
      * posto da guardare se il mock smette di funzionare.
      */
-    fun scrivi(lm: LocationManager, p: Punto) {
+    fun scrivi(lm: LocationManager, p: Punto, ms: Float = 0f, gradi: Float = 0f) {
         for (provider in PROVIDER) {
-            runCatching { lm.setTestProviderLocation(provider, posizione(provider, p)) }
+            runCatching { lm.setTestProviderLocation(provider, posizione(provider, p, ms, gradi)) }
         }
     }
 
-    private fun posizione(provider: String, p: Punto): Location = Location(provider).apply {
+    private fun posizione(provider: String, p: Punto, ms: Float, gradi: Float): Location = Location(provider).apply {
         latitude = p.lat
         longitude = p.lon
         altitude = 0.0
         accuracy = 3f
-        speed = 0f
-        bearing = 0f
+        speed = ms
+        bearing = gradi
         time = System.currentTimeMillis()
         elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -568,8 +593,8 @@ object MockGps {
     }
 
     @SuppressLint("MissingPermission")
-    fun scriviFused(c: FusedLocationProviderClient, p: Punto) {
-        runCatching { c.setMockLocation(posizione("fused", p)) }
+    fun scriviFused(c: FusedLocationProviderClient, p: Punto, ms: Float = 0f, gradi: Float = 0f) {
+        runCatching { c.setMockLocation(posizione("fused", p, ms, gradi)) }
     }
 
     /** ⚠️ Va spenta come si tolgono i provider di Android: lasciata accesa,

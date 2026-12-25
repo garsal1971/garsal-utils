@@ -111,6 +111,7 @@ fun RapidoScreen() {
         batteriaOttimizzata = Sveglia.ottimizzata(ctx)
         onPauseOrDispose { }
     }
+    val aSpasso by MockStato.aSpasso.collectAsState()
     val camminaAttiva by CamminataStato.attiva.collectAsState()
     val camminaPassi by CamminataStato.passi.collectAsState()
     val camminaMsg by CamminataStato.messaggio.collectAsState()
@@ -174,7 +175,7 @@ fun RapidoScreen() {
                 daPercorso -> when {
                     guastoHc != null -> esiti.add(Esito(false, "Passi: $guastoHc"))
                     CamminataStato.attiva.value -> esiti.add(Esito(true, "👣 Camminata: era già in corso, lasciata com'è."))
-                    MockGps.anello(MockGps.daUsare(ctx)) <= 0.0 -> esiti.add(
+                    !MockStato.aSpasso.value && MockGps.anello(MockGps.daUsare(ctx)) <= 0.0 -> esiti.add(
                         Esito(false, "👣 Camminata: servono almeno due coordinate nella lista.")
                     )
                     else -> {
@@ -348,7 +349,9 @@ fun RapidoScreen() {
                 val stima = CamminataService.stimaPassi(m, kmh)
                 val metri = m * 60 * (kmh / 3.6)
                 Text(
-                    if (anello <= 0.0) "Con meno di due coordinate nella lista non c'è un anello da percorrere."
+                    if (aSpasso) "≈ ${"%,d".format(stima)} passi, ${PassiRepository.km(metri)}: sei a spasso 🚶, " +
+                        "alla stessa velocità. Si scrivono ogni 5 secondi."
+                    else if (anello <= 0.0) "Con meno di due coordinate nella lista non c'è un anello da percorrere."
                     else "≈ ${"%,d".format(stima)} passi, ${PassiRepository.km(metri)}, " +
                         "${"%.1f".format(metri / anello)} giri dell'anello (${PassiRepository.km(anello)}). " +
                         "Si scrivono ogni 5 secondi.",
@@ -366,7 +369,7 @@ fun RapidoScreen() {
                     onClick = {
                         if (camminaAttiva) CamminataService.ferma(ctx) else cammina()
                     },
-                    enabled = !occupato && (camminaAttiva || anello > 0.0),
+                    enabled = !occupato && (camminaAttiva || anello > 0.0 || aSpasso),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) { Text(if (camminaAttiva) "⏹ Ferma la camminata" else "▶ Cammina") }
             }

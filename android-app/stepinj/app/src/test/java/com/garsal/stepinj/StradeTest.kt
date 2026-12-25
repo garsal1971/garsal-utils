@@ -1,0 +1,100 @@
+package com.garsal.stepinj
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class StradeTest {
+
+    private val centro = Punto(44.4940, 11.3430)
+    private fun p(est: Int, nord: Int) =
+        Punto(centro.lat + nord / 111_320.0, centro.lon + est / (111_320.0 * Math.cos(Math.toRadians(centro.lat))))
+
+    private fun via(id: Int, tag: String, vararg n: Pair<Long, Punto>) =
+        """{"type":"way","id":$id,"nodes":[${n.joinToString(",") { "${it.first}" }}],
+           "geometry":[${n.joinToString(",") { """{"lat":${it.second.lat},"lon":${it.second.lon}}""" }}],
+           "tags":{$tag}}"""
+    private fun risposta(vararg vie: String) = """{"elements":[${vie.joinToString(",")}]}"""
+
+    /** Una griglia 5×5 di isolati da 100 m, più un vicolo cieco. */
+    private fun griglia(): RetePedonale {
+        fun n(x: Int, y: Int) = (x * 10L + y) to p(x * 100, y * 100)
+        val vie = (0..4).flatMap { k ->
+            listOf(
+                via(k, "\"highway\":\"residential\"", *Array(5) { n(k, it) }),
+                via(10 + k, "\"highway\":\"footway\"", *Array(5) { n(it, k) }),
+            )
+        } + via(99, "\"highway\":\"service\"", n(4, 4), 999L to p(480, 480))
+        return StradeOsm.leggi(risposta(*vie.toTypedArray()), centro)
+    }
+
+    @Test fun restaSempreSulleStradeEAllaVelocitaGiusta() {
+        val rete = griglia()
+        val w = Passeggiata(rete, rete.aggancia(p(130, 20))!!, Random(7))
+        var prima = w.posizione()
+        val visti = HashSet<String>()
+        repeat(20_000) {
+            val ora = w.avanza(1.3)
+            assertTrue("fuori strada", rete.aggancia(ora)!!.distanza < 0.05)
+            // In linea d'aria un passo può essere più corto (angolo), mai più lungo.
+            assertTrue(MockGps.distanza(prima, ora) <= 1.31)
+            visti.add("${(ora.lat * 1000).toInt()},${(ora.lon * 1000).toInt()}")
+            prima = ora
+        }
+        assertTrue("gira sempre negli stessi posti", visti.size > 15)
+    }
+
+    @Test fun tornaIndietroSoloNeiVicoliCiechi() {
+        val rete = griglia()
+        val w = Passeggiata(rete, rete.aggancia(p(130, 0))!!, Random(3))
+        var prima = w.direzione()
+        var ritorni = 0
+        repeat(20_000) {
+            val ora = w.posizione()
+            w.avanza(1.3)
+            val giro = Math.abs(((w.direzione() - prima + 540) % 360) - 180)
+            if (giro > 179) {
+                ritorni++
+                assertTrue("tornato indietro fuori dal vicolo", MockGps.distanza(ora, p(480, 480)) < 2)
+            }
+            prima = w.direzione()
+        }
+        assertTrue(ritorni > 0)
+    }
+
+    @Test fun scartaDivietiEAutostrade() {
+        fun rete(tag: String) = StradeOsm.leggi(risposta(via(1, tag, 1L to p(0, 0), 2L to p(400, 0))), centro).aggancia(centro)
+        assertNotNull(rete("\"highway\":\"residential\""))
+        assertNotNull(rete("\"highway\":\"track\",\"access\":\"private\",\"foot\":\"yes\""))
+        assertNotNull(rete("\"highway\":\"cycleway\",\"foot\":\"designated\""))
+        assertEquals(null, rete("\"highway\":\"motorway\""))
+        assertEquals(null, rete("\"highway\":\"cycleway\""))
+        assertEquals(null, rete("\"highway\":\"service\",\"access\":\"private\""))
+        assertEquals(null, rete("\"highway\":\"residential\",\"foot\":\"no\""))
+    }
+
+    @Test fun nonParteDaUnVialettoIsolato() {
+        val rete = StradeOsm.leggi(risposta(
+            via(1, "\"highway\":\"footway\"", 1L to p(0, 0), 2L to p(20, 0)),
+            via(2, "\"highway\":\"residential\"", 3L to p(0, 60), 4L to p(500, 60)),
+        ), centro)
+        assertEquals(60.0, rete.aggancia(centro)!!.distanza, 0.5)
+    }
+
+    @Test fun reteVuotaONodiSovrapposti() {
+        assertEquals(null, StradeOsm.leggi(risposta(), centro).aggancia(centro))
+        val rete = StradeOsm.leggi(risposta(
+            via(1, "\"highway\":\"path\"", 1L to p(0, 0), 2L to p(400, 0), 3L to p(400, 0)),
+        ), centro)
+        Passeggiata(rete, rete.aggancia(centro)!!, Random(1)).avanza(5_000.0)
+    }
+
+    @Test fun erroreDelServerNonDiventaUnaRete() {
+        assertThrows(IllegalStateException::class.java) {
+            StradeOsm.leggi("""{"elements":[],"remark":"runtime error: Query timed out"}""", centro)
+        }
+    }
+}

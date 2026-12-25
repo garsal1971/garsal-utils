@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -40,7 +41,13 @@ class MockGpsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == AZIONE_FERMA) {
+            if (MockStato.aSpasso.value) MockStato.messaggio.value = "Passeggiata fermata."
             fermaTutto()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == AZIONE_SPASSO) {
+            avviaPasseggiata(intent)
             return START_NOT_STICKY
         }
 
@@ -63,7 +70,7 @@ class MockGpsService : Service() {
         // La schermata il permesso ora lo chiede prima; questo è il secondo
         // muro, perché un permesso può essere revocato mentre l'app è aperta.
         try {
-            avviaInPrimoPiano(punti.size, durataMin)
+            avviaInPrimoPiano("${punti.size} coordinate · $durataMin minuti")
         } catch (e: Exception) {
             MockStato.messaggio.value =
                 "Android non lascia partire il servizio: ${e.message ?: "permesso di posizione mancante"}. " +
@@ -73,28 +80,8 @@ class MockGpsService : Service() {
             return START_NOT_STICKY
         }
 
-        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        try {
-            MockGps.accendi(lm)
-        } catch (e: SecurityException) {
-            MockStato.messaggio.value =
-                "Android ha rifiutato le posizioni finte. Apri Opzioni sviluppatore → " +
-                    "«App per posizioni fittizie» e scegli StepInj."
-            MockStato.attivo.value = false
-            stopSelf()
-            return START_NOT_STICKY
-        } catch (e: Exception) {
-            MockStato.messaggio.value = "Non sono riuscito ad accendere il mock: ${e.message}"
-            MockStato.attivo.value = false
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        // Dopo i provider di Android e non prima: se quelli sono stati rifiutati
-        // il mock non parte, e accendere Play Services sarebbe una mezza misura.
-        val f = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
-        f?.let { MockGps.accendiFused(it) }
-        fused = f
+        val lm = accendiMotore() ?: return START_NOT_STICKY
+        val f = fused
 
         Sveglia.lascia(sveglia)
         sveglia = Sveglia.prendi(this, "mock", durataMin * 60_000L + 10 * 60_000L)
@@ -161,7 +148,115 @@ class MockGpsService : Service() {
         MockStato.indice.value = -1
         MockStato.restanti.value = 0
         MockStato.punti.value = emptyList()
+        MockStato.aSpasso.value = false
+        MockStato.posizione.value = null
+        MockStato.traccia.value = emptyList()
         super.onDestroy()
+    }
+
+    /**
+     * Accende i provider finti e Play Services. Se Android li rifiuta lo scrive in
+     * `MockStato`, ferma il servizio e torna `null`.
+     */
+    private fun accendiMotore(): LocationManager? {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        try {
+            MockGps.accendi(lm)
+        } catch (e: Exception) {
+            MockStato.messaggio.value =
+                if (e is SecurityException) "Android ha rifiutato le posizioni finte. Apri Opzioni sviluppatore → " +
+                    "«App per posizioni fittizie» e scegli StepInj."
+                else "Non sono riuscito ad accendere il mock: ${e.message}"
+            MockStato.attivo.value = false
+            fermaTutto()
+            return null
+        }
+        // Dopo i provider di Android e non prima: se quelli sono stati rifiutati
+        // il mock non parte, e accendere Play Services sarebbe una mezza misura.
+        fused = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
+            ?.also { MockGps.accendiFused(it) }
+        return lm
+    }
+
+    /**
+     * 🚶 A spasso (v1.12.0): scarica le strade attorno alla partenza e ci cammina sopra.
+     *
+     * ⚠️ **Il mock si accende dopo aver scaricato le strade**, non prima: senza rete il
+     * telefono resterebbe con una posizione finta che nessuno sta muovendo. Scaricate
+     * quelle, la rete non serve più.
+     */
+    private fun avviaPasseggiata(intent: Intent) {
+        // `startForeground` va chiamato comunque, anche per dire di no: Android chiude
+        // l'app se un servizio avviato in primo piano non ci va.
+        val minuti = intent.getIntExtra(EXTRA_MINUTI, 30).coerceIn(1, 600)
+        val partenza = intent.getStringExtra(EXTRA_PARTENZA)?.let { MockGps.puntoDa(it) }
+        val giaInCorso = scope != null
+        try {
+            if (!giaInCorso) avviaInPrimoPiano("🚶 A spasso · $minuti minuti")
+        } catch (e: Exception) {
+            MockStato.messaggio.value =
+                "Android non lascia partire il servizio: ${e.message ?: "permesso di posizione mancante"}."
+            stopSelf()
+            return
+        }
+        if (giaInCorso) return
+        if (partenza == null) {
+            MockStato.messaggio.value = "Scegli prima da dove partire."
+            fermaTutto()
+            return
+        }
+
+        sveglia = Sveglia.prendi(this, "mock", minuti * 60_000L + 10 * 60_000L)
+        MockStato.attivo.value = true
+        MockStato.aSpasso.value = true
+        MockStato.restanti.value = minuti * 60L
+        MockStato.messaggio.value = "Scarico le strade della zona…"
+
+        val s = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        scope = s
+        s.launch {
+            val passeggiata = try {
+                val rete = StradeOsm.scarica(partenza)
+                val inizio = rete.aggancia(partenza)
+                check(inizio != null && inizio.distanza <= LONTANO_METRI) {
+                    "Vicino a quel punto non ci sono strade da fare a piedi."
+                }
+                Passeggiata(rete, inizio)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MockStato.messaggio.value = e.message ?: "Non riesco a preparare le strade."
+                fermaTutto()
+                return@launch
+            }
+            ensureActive()
+            val lm = accendiMotore() ?: return@launch
+            MockStato.messaggio.value = "A spasso."
+
+            val fine = System.currentTimeMillis() + minuti * 60_000L
+            var prima = System.currentTimeMillis()
+            var metri = 0.0
+            while (System.currentTimeMillis() < fine) {
+                val ora = System.currentTimeMillis()
+                // ⚠️ La velocità è quella della camminata 👣, riletta ogni secondo: così
+                // passi e strada tornano. I metri seguono l'orologio vero e non il
+                // secondo nominale, come là.
+                val ms = PassiRepository.kmhCamminata(this@MockGpsService) / 3.6
+                val passo = ms * (ora - prima).coerceAtLeast(0) / 1000.0
+                prima = ora
+                metri += passo
+                val p = passeggiata.avanza(passo)
+                val gradi = passeggiata.direzione()
+                MockGps.scrivi(lm, p, ms.toFloat(), gradi)
+                fused?.let { MockGps.scriviFused(it, p, ms.toFloat(), gradi) }
+                MockStato.posizione.value = p
+                MockStato.traccia.value = (MockStato.traccia.value + p).takeLast(TRACCIA_MAX)
+                MockStato.restanti.value = ((fine - ora) / 1000).coerceAtLeast(0)
+                delay(1000)
+            }
+            MockStato.messaggio.value = "Passeggiata finita: ${PassiRepository.km(metri)} in $minuti minuti."
+            fermaTutto()
+        }
     }
 
     private fun fermaTutto() {
@@ -169,7 +264,7 @@ class MockGpsService : Service() {
         stopSelf()
     }
 
-    private fun avviaInPrimoPiano(quanti: Int, minuti: Int) {
+    private fun avviaInPrimoPiano(testo: String) {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
@@ -188,7 +283,7 @@ class MockGpsService : Service() {
         )
         val n: Notification = Notification.Builder(this, CANALE)
             .setContentTitle("Posizione finta attiva")
-            .setContentText("$quanti coordinate · $minuti minuti")
+            .setContentText(testo)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
             .setContentIntent(apri)
@@ -217,6 +312,12 @@ class MockGpsService : Service() {
         const val EXTRA_SECONDI = "secondi"
         const val EXTRA_MINUTI = "minuti"
         const val AZIONE_FERMA = "com.garsal.stepinj.FERMA_MOCK"
+        const val EXTRA_PARTENZA = "partenza"
+        const val AZIONE_SPASSO = "com.garsal.stepinj.SPASSO"
+        /** Oltre, la partenza è troppo lontana da qualunque strada. */
+        private const val LONTANO_METRI = 500.0
+        /** La strada che si tiene da disegnare: mezz'ora, un punto al secondo. */
+        private const val TRACCIA_MAX = 1800
         private const val CANALE = "mockgps"
         private const val ID_NOTIFICA = 4242
 
@@ -226,6 +327,15 @@ class MockGpsService : Service() {
                 .putExtra(EXTRA_SECONDI, secondi)
                 .putExtra(EXTRA_MINUTI, minuti)
             ctx.startForegroundService(i)
+        }
+
+        fun avviaSpasso(ctx: Context, partenza: Punto, minuti: Int) {
+            ctx.startForegroundService(
+                Intent(ctx, MockGpsService::class.java)
+                    .setAction(AZIONE_SPASSO)
+                    .putExtra(EXTRA_PARTENZA, partenza.chiave())
+                    .putExtra(EXTRA_MINUTI, minuti)
+            )
         }
 
         fun ferma(ctx: Context) {
