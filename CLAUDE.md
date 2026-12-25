@@ -474,7 +474,7 @@ il pulsante che apre quella pagina di impostazioni.
 ### 🚶 A spasso — camminare lungo le strade (v1.12.0)
 
 Si tocca sulla mappa **solo la partenza** e il telefono cammina per le strade vere,
-scegliendo **a caso** a ogni incrocio. Vive in `Strade.kt` (rete e cammino, Kotlin puro),
+scegliendo **a caso** a ogni incrocio fra le strade nuove. Vive in `Strade.kt` (rete e cammino, Kotlin puro),
 `SpassoScreen.kt` (riquadro e mappa) e in `MockGpsService.avviaPasseggiata()`. Sta solo
 nella scheda 📍: ⚡ Vai continua a usare l'elenco.
 
@@ -484,6 +484,11 @@ nella scheda 📍: ⚡ Vai continua a usare l'elenco.
 - ⚠️ **Il mock si accende dopo aver scaricato le strade**: prima, senza rete, resterebbe
   una posizione finta che nessuno muove.
 - ⚠️ **Torna indietro solo nei vicoli ciechi**, e il bordo della zona è un vicolo cieco.
+- **Non ripassa dove è già stato, finché può** (v1.12.1): a ogni incrocio il caso sceglie
+  fra le sole strade nuove; finite quelle attorno, va alla nuova più vicina per la via più
+  breve (`viaVerso`), senza dietrofront. I vicoli ciechi (`uscita`) vengono per ultimi. La
+  memoria vale per una passeggiata. ⚠️ Un marciapiede disegnato a parte in OpenStreetMap
+  per la rete è un'altra strada, e si può fare la stessa via due volte.
 - ⚠️ **Si parte solo da pezzi di rete lunghi almeno 300 m**: un vialetto staccato da
   tutto vorrebbe dire andare avanti e indietro su venti metri.
 - ⚠️ **La velocità è quella della camminata 👣** (`camminata_kmh`), riletta ogni secondo:

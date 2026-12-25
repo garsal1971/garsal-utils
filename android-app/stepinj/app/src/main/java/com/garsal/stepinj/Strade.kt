@@ -20,6 +20,58 @@ class RetePedonale(val nodi: List<Punto>, val vicini: List<IntArray>) {
     data class SulTratto(val da: Int, val a: Int, val metri: Double, val distanza: Double)
 
     /**
+     * Quanto un nodo è in fondo a un vicolo cieco: `Int.MAX_VALUE` se non ci sta,
+     * altrimenti il turno in cui è caduto togliendo via via i nodi con una strada
+     * sola. Più il numero è alto, più è vicino all'uscita.
+     */
+    val uscita: IntArray = IntArray(nodi.size) { Int.MAX_VALUE }.also { u ->
+        val grado = IntArray(nodi.size) { vicini[it].size }
+        val coda = ArrayDeque<Int>()
+        for (n in nodi.indices) if (grado[n] <= 1) coda.add(n)
+        var turno = 0
+        while (coda.isNotEmpty()) {
+            val n = coda.removeFirst()
+            u[n] = turno++
+            for (v in vicini[n]) if (u[v] == Int.MAX_VALUE && --grado[v] == 1) coda.add(v)
+        }
+    }
+
+    /** Il tratto [n]–[v] porta solo a un vicolo cieco? */
+    fun cieco(n: Int, v: Int) = uscita[n] != Int.MAX_VALUE || uscita[v] != Int.MAX_VALUE
+
+    /**
+     * La via più breve da [inizio] al primo nodo che va bene a [meta], senza
+     * cominciare da [mai]. Torna i nodi da attraversare, `null` se non ce n'è.
+     */
+    fun viaVerso(inizio: Int, mai: Int, meta: (Int) -> Boolean): List<Int>? {
+        val costo = HashMap<Int, Double>()
+        val prima = HashMap<Int, Int>()
+        val coda = java.util.PriorityQueue<Pair<Double, Int>>(compareBy { it.first })
+        costo[inizio] = 0.0
+        coda.add(0.0 to inizio)
+        while (coda.isNotEmpty()) {
+            val (c, n) = coda.remove()
+            if (c > costo.getValue(n)) continue
+            if (n != inizio && meta(n)) {
+                val via = ArrayList<Int>()
+                var k = n
+                while (k != inizio) { via.add(k); k = prima.getValue(k) }
+                return via.asReversed()
+            }
+            for (v in vicini[n]) {
+                if (n == inizio && v == mai) continue
+                val nuovo = c + MockGps.distanza(nodi[n], nodi[v])
+                if (nuovo < (costo[v] ?: Double.MAX_VALUE)) {
+                    costo[v] = nuovo
+                    prima[v] = n
+                    coda.add(nuovo to v)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Il punto di strada più vicino a [p].
      *
      * ⚠️ Si guardano solo i pezzi di rete lunghi almeno [MINIMO_METRI]: in
@@ -78,10 +130,14 @@ class RetePedonale(val nodi: List<Punto>, val vicini: List<IntArray>) {
 }
 
 /**
- * 🚶 Chi cammina: avanza lungo la rete e a ogni incrocio sceglie A CASO.
+ * 🚶 Chi cammina: a ogni incrocio sceglie A CASO fra le strade **mai fatte**.
  *
- * ⚠️ Non torna mai sui suoi passi se c'è un'altra strada: solo in fondo a un vicolo
- * cieco (o al bordo della zona scaricata, che per la rete è la stessa cosa).
+ * Finite quelle lì attorno, va alla strada nuova più vicina per la via più breve
+ * (v1.12.1). I vicoli ciechi vengono per ultimi: obbligano a rifare la stessa strada.
+ * Il bordo della zona scaricata, per la rete, è un vicolo cieco.
+ *
+ * ⚠️ Non fa mai dietrofront se c'è un'altra strada, nemmeno quando sarebbe la via più
+ * breve: si gira solo dove non c'è altro.
  */
 class Passeggiata(
     private val rete: RetePedonale,
@@ -92,15 +148,49 @@ class Passeggiata(
     private var a: Int
     private var fatti: Double
     private var lungo: Double
+    /** I tratti già fatti, nei due versi lo stesso. */
+    private val fatte = HashSet<Long>()
+    /** I nodi da attraversare per arrivare alla prossima strada nuova. */
+    private val via = ArrayDeque<Int>()
 
     init {
         val intero = MockGps.distanza(rete.nodi[partenza.da], rete.nodi[partenza.a])
-        if (caso.nextBoolean()) {
+        val versoA = rete.uscita[partenza.a].compareTo(rete.uscita[partenza.da])
+        // Partendo da un vicolo cieco si va verso l'uscita, altrimenti a caso.
+        if (if (versoA == 0) caso.nextBoolean() else versoA > 0) {
             da = partenza.da; a = partenza.a; fatti = partenza.metri
         } else {
             da = partenza.a; a = partenza.da; fatti = (intero - partenza.metri).coerceAtLeast(0.0)
         }
         lungo = tratto()
+        fatte.add(chiave(da, a))
+    }
+
+    private fun chiave(x: Int, y: Int) = minOf(x, y).toLong() shl 32 or maxOf(x, y).toLong()
+
+    private fun nuova(n: Int, v: Int, ancheCiechi: Boolean) =
+        chiave(n, v) !in fatte && (ancheCiechi || !rete.cieco(n, v))
+
+    /** Arrivati in [n] da [dietro], dove si va. */
+    private fun scegli(n: Int, dietro: Int): Int {
+        via.removeFirstOrNull()?.let { return it }
+        val avanti = rete.vicini[n].filter { it != dietro }
+        // Il dietrofront per ultimo: solo se una strada nuova c'è ma si raggiunge
+        // soltanto così. In fondo a un vicolo è l'unica via, e si prova subito.
+        for (mai in if (avanti.isEmpty()) listOf(-1) else listOf(dietro, -1)) {
+            for (ancheCiechi in listOf(false, true)) {
+                val nuove = avanti.filter { nuova(n, it, ancheCiechi) }
+                if (nuove.isNotEmpty()) return nuove[caso.nextInt(nuove.size)]
+                val strada = rete.viaVerso(n, mai) { x -> rete.vicini[x].any { nuova(x, it, ancheCiechi) } }
+                if (strada != null) {
+                    via.addAll(strada)
+                    return via.removeFirst()
+                }
+            }
+        }
+        // Fatte tutte: si ricomincia da capo.
+        fatte.clear()
+        return if (avanti.isEmpty()) dietro else avanti[caso.nextInt(avanti.size)]
     }
 
     // Due nodi possono avere le stesse coordinate: un tratto lungo zero non
@@ -122,12 +212,12 @@ class Passeggiata(
         var restano = metri
         while (restano >= lungo - fatti) {
             restano -= lungo - fatti
-            val scelte = rete.vicini[a].filter { it != da }
-            val prossimo = if (scelte.isEmpty()) da else scelte[caso.nextInt(scelte.size)]
+            val prossimo = scegli(a, da)
             da = a
             a = prossimo
             fatti = 0.0
             lungo = tratto()
+            fatte.add(chiave(da, a))
         }
         fatti += restano
         return posizione()

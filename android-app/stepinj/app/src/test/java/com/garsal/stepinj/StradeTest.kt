@@ -65,6 +65,55 @@ class StradeTest {
         assertTrue(ritorni > 0)
     }
 
+    /** I tratti percorsi, uno per isolato: il centro di ogni isolato attraversato. */
+    private fun isolati(w: Passeggiata, metri: Int): List<String> {
+        val cos = Math.cos(Math.toRadians(centro.lat))
+        val fila = ArrayList<String>()
+        repeat(metri) {
+            val o = w.avanza(1.0)
+            val est = (o.lon - centro.lon) * 111_320.0 * cos
+            val nord = (o.lat - centro.lat) * 111_320.0
+            val x = Math.floor(est / 50 + 0.5).toInt()
+            val y = Math.floor(nord / 50 + 0.5).toInt()
+            // I centri degli isolati hanno una coordinata a metà e l'altra su una via.
+            if ((x + y) % 2 != 0 && fila.lastOrNull() != "$x,$y") fila.add("$x,$y")
+        }
+        return fila
+    }
+
+    @Test fun ripassaIlMenoPossibile() {
+        val rete = griglia()
+        // La griglia ha 40 isolati (4 km): in 2,5 km se ne fanno 25 circa.
+        val quota = (1..100).map { seme ->
+            val fila = isolati(Passeggiata(rete, rete.aggancia(p(130, 0))!!, Random(seme)), 2500)
+            1 - fila.toSet().size / fila.size.toDouble()
+        }.average()
+        println("isolati ripetuti: ${"%.1f".format(quota * 100)}%")
+        assertTrue("ripassa troppo: $quota", quota < 0.15)
+    }
+
+    @Test fun primaOPoiLeFaTutteEIlVicoloPerUltimo() {
+        val rete = griglia()
+        for (seme in 1..50) {
+            val w = Passeggiata(rete, rete.aggancia(p(130, 0))!!, Random(seme))
+            val visti = HashSet<String>()
+            var metri = 0
+            while (MockGps.distanza(w.posizione(), p(480, 480)) > 2) {
+                visti.addAll(isolati(w, 1)); metri++
+                assertTrue("non ci arriva mai", metri < 10_000)
+            }
+            assertTrue("vicolo prima del resto: ${visti.size}", visti.size >= 40)
+        }
+    }
+
+    @Test fun daUnVicoloCiecoParteVersoLUscita() {
+        val rete = griglia()
+        for (seme in 1..20) {
+            val w = Passeggiata(rete, rete.aggancia(p(450, 450))!!, Random(seme))
+            assertTrue(MockGps.distanza(w.avanza(60.0), p(400, 400)) < 15)
+        }
+    }
+
     @Test fun scartaDivietiEAutostrade() {
         fun rete(tag: String) = StradeOsm.leggi(risposta(via(1, tag, 1L to p(0, 0), 2L to p(400, 0))), centro).aggancia(centro)
         assertNotNull(rete("\"highway\":\"residential\""))
