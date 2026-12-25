@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
@@ -34,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -64,6 +68,15 @@ internal fun RiquadroSpasso(avviso: String, doveSono: () -> Punto?, conMock: (()
     var minuti by remember { mutableStateOf(MockGps.leggiMinutiSpasso(ctx).toString()) }
     var kmh by remember { mutableStateOf(PassiRepository.kmhCamminata(ctx)) }
     var mappa by remember { mutableStateOf(false) }
+
+    var pannello by remember { mutableStateOf(MockGps.leggiPannello(ctx) && Pannello.permesso(ctx)) }
+    val pausa by MockStato.pausa.collectAsState()
+
+    // Il permesso si concede in una pagina di Android: si guarda com'è andata al ritorno.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        pannello = MockGps.leggiPannello(ctx) && Pannello.permesso(ctx)
+        MockStato.pannello.value = pannello
+    }
 
     fun avvia() {
         val p = partenza ?: return
@@ -109,6 +122,36 @@ internal fun RiquadroSpasso(avviso: String, doveSono: () -> Punto?, conMock: (()
             enabled = !camminaAttiva,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "🧭 Comandi sopra le altre app",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = pannello,
+                onCheckedChange = { su ->
+                    MockGps.salvaPannello(ctx, su)
+                    if (su && !Pannello.permesso(ctx)) {
+                        Pannello.chiediPermesso(ctx)
+                    } else {
+                        pannello = su
+                        MockStato.pannello.value = su
+                    }
+                },
+            )
+        }
+        Text(
+            "N, S, E, O valgono per il prossimo incrocio, ↩ gira subito. Si trascina col dito. " +
+                "⏸ e ■ valgono anche per la camminata 👣.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (aSpasso) {
+            OutlinedButton(
+                onClick = { MockStato.pausa.value = !pausa },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (pausa) "▶ Riprendi" else "⏸ Pausa") }
+        }
         Button(onClick = { mappa = true }, modifier = Modifier.fillMaxWidth()) {
             Text(if (aSpasso) "🗺 Guarda sulla mappa" else "🗺 Scegli sulla mappa")
         }

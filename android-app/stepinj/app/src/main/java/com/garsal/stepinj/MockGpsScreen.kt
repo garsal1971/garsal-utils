@@ -85,6 +85,7 @@ fun MockGpsScreen() {
 
     val attivo by MockStato.attivo.collectAsState()
     val aSpasso by MockStato.aSpasso.collectAsState()
+    val inPausa by MockStato.pausa.collectAsState()
     val posizione by MockStato.posizione.collectAsState()
     val indice by MockStato.indice.collectAsState()
     val restanti by MockStato.restanti.collectAsState()
@@ -263,7 +264,7 @@ fun MockGpsScreen() {
                 // L'indice è nel GIRO, non nell'elenco: con le spunte i due differiscono.
                 val p = inGiro.getOrNull(indice)
                 if (aSpasso) Text(
-                    "🚶 A spasso" + (posizione?.let { "\n${it.testo()}" } ?: ""),
+                    (if (inPausa) "⏸ In pausa" else "🚶 A spasso") + (posizione?.let { "\n${it.testo()}" } ?: ""),
                     fontWeight = FontWeight.Bold,
                 ) else Text(
                     "Coordinata ${indice + 1} di ${inGiro.size}" + (p?.let { "\n${it.testo()}" } ?: ""),

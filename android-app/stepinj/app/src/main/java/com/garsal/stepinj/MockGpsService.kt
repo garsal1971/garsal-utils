@@ -18,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -41,7 +42,15 @@ class MockGpsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == AZIONE_FERMA) {
-            if (MockStato.aSpasso.value) MockStato.messaggio.value = "Passeggiata fermata."
+            if (MockStato.aSpasso.value) {
+                MockStato.messaggio.value = "Passeggiata fermata."
+                // ⚠️ In pausa si ferma anche la camminata 👣: la pausa finisce con la
+                // passeggiata, e i passi ripartirebbero da soli. Dal pannello sempre,
+                // perché lì ⏸ e ■ comandano tutt'e due.
+                if (CamminataStato.attiva.value &&
+                    (MockStato.pausa.value || intent.getBooleanExtra(EXTRA_TUTTO, false))
+                ) CamminataService.ferma(this)
+            }
             fermaTutto()
             return START_NOT_STICKY
         }
@@ -151,6 +160,9 @@ class MockGpsService : Service() {
         MockStato.aSpasso.value = false
         MockStato.posizione.value = null
         MockStato.traccia.value = emptyList()
+        MockStato.guida.value = null
+        MockStato.dietrofront.value = false
+        MockStato.pausa.value = false
         super.onDestroy()
     }
 
@@ -233,29 +245,62 @@ class MockGpsService : Service() {
             val lm = accendiMotore() ?: return@launch
             MockStato.messaggio.value = "A spasso."
 
-            val fine = System.currentTimeMillis() + minuti * 60_000L
+            launch(kotlinx.coroutines.Dispatchers.Main) { tieniPannello() }
+
+            var fine = System.currentTimeMillis() + minuti * 60_000L
             var prima = System.currentTimeMillis()
             var metri = 0.0
+            var rinnovo = prima + RINNOVO_MS
             while (System.currentTimeMillis() < fine) {
                 val ora = System.currentTimeMillis()
                 // ⚠️ La velocità è quella della camminata 👣, riletta ogni secondo: così
                 // passi e strada tornano. I metri seguono l'orologio vero e non il
                 // secondo nominale, come là.
                 val ms = PassiRepository.kmhCamminata(this@MockGpsService) / 3.6
-                val passo = ms * (ora - prima).coerceAtLeast(0) / 1000.0
+                val trascorsi = (ora - prima).coerceAtLeast(0)
                 prima = ora
+                // ⏸ In pausa il tempo che resta si ferma con chi cammina.
+                val fermo = MockStato.pausa.value
+                if (fermo) fine += trascorsi
+                val passo = if (fermo) 0.0 else ms * trascorsi / 1000.0
+                // ⚠️ La sveglia del processore ha una scadenza fissata alla partenza, e
+                // una pausa lunga la supererebbe: si rinnova strada facendo.
+                if (ora >= rinnovo) {
+                    val vecchia = sveglia
+                    sveglia = Sveglia.prendi(this@MockGpsService, "mock", fine - ora + 10 * 60_000L)
+                    Sveglia.lascia(vecchia)
+                    rinnovo = ora + RINNOVO_MS
+                }
+                if (MockStato.dietrofront.compareAndSet(true, false)) passeggiata.girati()
+                val guida = MockStato.guida.value
+                passeggiata.guida = guida
                 metri += passo
                 val p = passeggiata.avanza(passo)
+                // Eseguita: si spegne, a meno che nel frattempo non ne sia arrivata un'altra.
+                if (guida != null && passeggiata.guida == null) MockStato.guida.compareAndSet(guida, null)
                 val gradi = passeggiata.direzione()
-                MockGps.scrivi(lm, p, ms.toFloat(), gradi)
-                fused?.let { MockGps.scriviFused(it, p, ms.toFloat(), gradi) }
+                val andatura = if (fermo) 0f else ms.toFloat()
+                MockGps.scrivi(lm, p, andatura, gradi)
+                fused?.let { MockGps.scriviFused(it, p, andatura, gradi) }
                 MockStato.posizione.value = p
-                MockStato.traccia.value = (MockStato.traccia.value + p).takeLast(TRACCIA_MAX)
+                if (!fermo) MockStato.traccia.value = (MockStato.traccia.value + p).takeLast(TRACCIA_MAX)
                 MockStato.restanti.value = ((fine - ora) / 1000).coerceAtLeast(0)
                 delay(1000)
             }
             MockStato.messaggio.value = "Passeggiata finita: ${PassiRepository.km(metri)} in $minuti minuti."
             fermaTutto()
+        }
+    }
+
+    /** 🧭 Mostra e aggiorna il pannello finché la passeggiata dura. Thread principale. */
+    private suspend fun tieniPannello() {
+        MockStato.pannello.value = MockGps.leggiPannello(this) && Pannello.permesso(this)
+        val p = Pannello(this) { ferma(this, tutto = true) }
+        try {
+            combine(MockStato.pannello, MockStato.guida, MockStato.pausa) { visto, _, _ -> visto }
+                .collect { visto -> if (visto) { p.mostra(); p.aggiorna() } else p.nascondi() }
+        } finally {
+            p.nascondi()
         }
     }
 
@@ -313,6 +358,8 @@ class MockGpsService : Service() {
         const val EXTRA_MINUTI = "minuti"
         const val AZIONE_FERMA = "com.garsal.stepinj.FERMA_MOCK"
         const val EXTRA_PARTENZA = "partenza"
+        const val EXTRA_TUTTO = "tutto"
+        private const val RINNOVO_MS = 5 * 60_000L
         const val AZIONE_SPASSO = "com.garsal.stepinj.SPASSO"
         /** Oltre, la partenza è troppo lontana da qualunque strada. */
         private const val LONTANO_METRI = 500.0
@@ -338,9 +385,10 @@ class MockGpsService : Service() {
             )
         }
 
-        fun ferma(ctx: Context) {
+        /** [tutto]: anche la camminata 👣. */
+        fun ferma(ctx: Context, tutto: Boolean = false) {
             ctx.startService(
-                Intent(ctx, MockGpsService::class.java).setAction(AZIONE_FERMA)
+                Intent(ctx, MockGpsService::class.java).setAction(AZIONE_FERMA).putExtra(EXTRA_TUTTO, tutto)
             )
         }
     }
