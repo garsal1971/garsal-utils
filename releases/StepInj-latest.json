@@ -1,9 +1,9 @@
 {
   "app": "StepInj",
-  "version": "1.11.0",
-  "versionCode": 18,
-  "builtAt": "2026-11-04T19:40:31Z",
-  "commit": "93f56ea7e84087b5739baf4fd5f677b6d85eb121",
-  "bytes": 9030920,
-  "sha256": "ed21309b245358dc99c3099a0d4d71530f0770180e3087584dfc9f769c4b00f2"
+  "version": "1.12.0",
+  "versionCode": 19,
+  "builtAt": "2026-12-25T17:46:15Z",
+  "commit": "4c6c89e9e495e0e7f8adb85d33d5b6fa4a6f64b6",
+  "bytes": 9557475,
+  "sha256": "82b7008f441af97b290dd38ea31a6c2a37593a951c9f51bd6dd7336a5261d597"
 }
