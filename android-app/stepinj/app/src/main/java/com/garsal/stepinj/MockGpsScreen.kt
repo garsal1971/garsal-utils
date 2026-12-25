@@ -84,6 +84,8 @@ fun MockGpsScreen() {
     var avviso by remember { mutableStateOf("") }
 
     val attivo by MockStato.attivo.collectAsState()
+    val aSpasso by MockStato.aSpasso.collectAsState()
+    val posizione by MockStato.posizione.collectAsState()
     val indice by MockStato.indice.collectAsState()
     val restanti by MockStato.restanti.collectAsState()
     val messaggio by MockStato.messaggio.collectAsState()
@@ -100,7 +102,7 @@ fun MockGpsScreen() {
      * o una spunta messa a mock acceso restavano fuori dal giro senza dirlo.
      */
     fun aggiornaGiro() {
-        if (attivo) MockStato.punti.value = MockGps.daUsare(ctx)
+        if (attivo && !aSpasso) MockStato.punti.value = MockGps.daUsare(ctx)
     }
 
     fun salva() { MockGps.salvaPunti(ctx, lista, punti.toList()); aggiornaGiro() }
@@ -135,7 +137,7 @@ fun MockGpsScreen() {
         salva()
         salvaScelte()
         avviso = "Spostate ${nuovi.size} di $m m verso ${d.name.lowercase()}" +
-            (if (attivo) ", anche nel giro in corso." else ".")
+            (if (attivo && !aSpasso) ", anche nel giro in corso." else ".")
     }
 
     /**
@@ -190,7 +192,7 @@ fun MockGpsScreen() {
         salva()
         avviso = "Percorso: ${prima.roundToInt()} m → ${dopo.roundToInt()} m" +
             (if (nuovi.size > MockGps.MAX_ESATTO) " (approssimato)" else "") +
-            (if (attivo) ", anche nel giro in corso." else ".")
+            (if (attivo && !aSpasso) ", anche nel giro in corso." else ".")
     }
 
     fun salvaTempi() = MockGps.salvaTempi(
@@ -233,6 +235,21 @@ fun MockGpsScreen() {
         }
     }
 
+    /** Il varco di ogni Avvia: permessi, app delle posizioni fittizie, poi [azione]. */
+    fun conMock(azione: () -> Unit) = conPosizione {
+        val guasto = MockGps.perche(ctx)
+        if (guasto != null) {
+            avviso = guasto
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                chiediNotifiche.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            azione()
+        }
+    }
+
     LaunchedEffect(messaggio) { if (messaggio.isNotEmpty()) avviso = messaggio }
 
     Column(
@@ -245,7 +262,10 @@ fun MockGpsScreen() {
             if (attivo) {
                 // L'indice è nel GIRO, non nell'elenco: con le spunte i due differiscono.
                 val p = inGiro.getOrNull(indice)
-                Text(
+                if (aSpasso) Text(
+                    "🚶 A spasso" + (posizione?.let { "\n${it.testo()}" } ?: ""),
+                    fontWeight = FontWeight.Bold,
+                ) else Text(
                     "Coordinata ${indice + 1} di ${inGiro.size}" + (p?.let { "\n${it.testo()}" } ?: ""),
                     fontWeight = FontWeight.Bold,
                 )
@@ -259,6 +279,14 @@ fun MockGpsScreen() {
                 Text(avviso, style = MaterialTheme.typography.bodyMedium)
             }
         }
+
+        // ── 🚶 A spasso ────────────────────────────────────────────────────
+        RiquadroSpasso(
+            avviso = avviso,
+            // A mock acceso il telefono risponderebbe con la posizione finta.
+            doveSono = { if (attivo) null else posizioneAttuale(ctx) },
+            conMock = { conMock(it) },
+        )
 
         // ── Le liste ──────────────────────────────────────────────────────
         Riquadro("LISTA") {
@@ -518,26 +546,16 @@ fun MockGpsScreen() {
         Button(
             enabled = !attivo && punti.isNotEmpty(),
             onClick = {
-                conPosizione {
-                    val guasto = MockGps.perche(ctx)
-                    if (guasto != null) {
-                        avviso = guasto
-                    } else {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                            chiediNotifiche.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        // ⚠️ Le coordinate le sceglie `MockGps.daUsare`, non questa
-                        // riga: la regola «nessuna spunta = tutte» scritta anche qui
-                        // sarebbero due giri diversi il giorno che una delle due cambia,
-                        // e il pulsantone ⚡ ne userebbe di sue.
-                        MockGpsService.avvia(
-                            ctx, MockGps.daUsare(ctx),
-                            secondi.toIntOrNull() ?: MockGps.SECONDI_DI_PARTENZA,
-                            minuti.toIntOrNull() ?: MockGps.MINUTI_DI_PARTENZA,
-                        )
-                    }
+                conMock {
+                    // ⚠️ Le coordinate le sceglie `MockGps.daUsare`, non questa
+                    // riga: la regola «nessuna spunta = tutte» scritta anche qui
+                    // sarebbero due giri diversi il giorno che una delle due cambia,
+                    // e il pulsantone ⚡ ne userebbe di sue.
+                    MockGpsService.avvia(
+                        ctx, MockGps.daUsare(ctx),
+                        secondi.toIntOrNull() ?: MockGps.SECONDI_DI_PARTENZA,
+                        minuti.toIntOrNull() ?: MockGps.MINUTI_DI_PARTENZA,
+                    )
                 }
             },
             modifier = Modifier.fillMaxWidth(),

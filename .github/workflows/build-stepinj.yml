@@ -49,7 +49,7 @@ jobs:
         working-directory: android-app/stepinj
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
 
       # ⚠️ La stessa firma degli APK di garsal-apps (stessi secret, stessa chiave):
       # un pacchetto firmato con una chiave diversa NON si installa sopra al

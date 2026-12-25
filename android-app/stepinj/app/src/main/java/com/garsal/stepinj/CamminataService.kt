@@ -78,8 +78,10 @@ class CamminataService : Service() {
         // Già in corso: non si riparte, o si azzererebbe il conto di una camminata viva.
         if (CamminataStato.attiva.value) return START_NOT_STICKY
 
-        anello = MockGps.anello(MockGps.daUsare(this))
-        if (anello <= 0.0) {
+        // 🚶 A spasso la strada non è l'elenco: niente anello, e nemmeno serve (v1.12.0).
+        val aSpasso = MockStato.aSpasso.value
+        anello = if (aSpasso) 0.0 else MockGps.anello(MockGps.daUsare(this))
+        if (anello <= 0.0 && !aSpasso) {
             CamminataStato.messaggio.value = "Servono almeno due coordinate nella lista: senza, non c'è un anello."
             stopSelf()
             return START_NOT_STICKY
@@ -159,8 +161,8 @@ class CamminataService : Service() {
             if (CamminataStato.attiva.value) runCatching { scrivi() }
             val passi = CamminataStato.passi.value
             val testo = "👣 Camminata: $come Scritti ${"%,d".format(passi)} passi " +
-                "(${PassiRepository.km(passi * METRI_PER_PASSO)}, " +
-                "${"%.1f".format(if (anello > 0) metriTotali / anello else 0.0)} giri dell'anello)."
+                "(${PassiRepository.km(passi * METRI_PER_PASSO)}" +
+                (if (anello > 0) ", ${"%.1f".format(metriTotali / anello)} giri dell'anello" else "") + ")."
             CamminataStato.messaggio.value = testo
             avvisa(testo)
             stopForeground(STOP_FOREGROUND_REMOVE)

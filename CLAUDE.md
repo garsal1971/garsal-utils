@@ -471,6 +471,29 @@ il pulsante che apre quella pagina di impostazioni.
 - ⚠️ **Il tasto Ferma sta anche sulla notifica**: un mock che si spegne solo riaprendo
   l'app è un mock che resta acceso quando ci si dimentica di lui.
 
+### 🚶 A spasso — camminare lungo le strade (v1.12.0)
+
+Si tocca sulla mappa **solo la partenza** e il telefono cammina per le strade vere,
+scegliendo **a caso** a ogni incrocio. Vive in `Strade.kt` (rete e cammino, Kotlin puro),
+`SpassoScreen.kt` (riquadro e mappa) e in `MockGpsService.avviaPasseggiata()`. Sta solo
+nella scheda 📍: ⚡ Vai continua a usare l'elenco.
+
+- **Le strade arrivano da Overpass** (OpenStreetMap), entro `RAGGIO_METRI` (1500 m), una
+  volta sola alla partenza: poi la rete non serve più. Due server, il secondo di ripiego.
+  ⚠️ Un errore di Overpass può arrivare **con un 200** e la spiegazione in `remark`.
+- ⚠️ **Il mock si accende dopo aver scaricato le strade**: prima, senza rete, resterebbe
+  una posizione finta che nessuno muove.
+- ⚠️ **Torna indietro solo nei vicoli ciechi**, e il bordo della zona è un vicolo cieco.
+- ⚠️ **Si parte solo da pezzi di rete lunghi almeno 300 m**: un vialetto staccato da
+  tutto vorrebbe dire andare avanti e indietro su venti metri.
+- ⚠️ **La velocità è quella della camminata 👣** (`camminata_kmh`), riletta ogni secondo:
+  un cursore suo darebbe passi e strada che non tornano. La durata invece è sua
+  (`spasso_minuti`). A spasso la 👣 parte **anche senza elenco**.
+- **La mappa è osmdroid**, in una finestra sua: dentro la scheda, che scorre, il dito
+  sposterebbe la pagina. ⚠️ `userAgentValue` va impostato **prima** di creare la
+  `MapView`, o i server delle mattonelle rifiutano e la mappa resta grigia.
+- I test stanno in `StradeTest.kt` e girano nella build, prima della firma.
+
 ### Le scelte dell'interfaccia
 
 - ⚠️ **Non c'è il pulsante «Usa»** che c'era in SilentMockGPS: le coordinate spuntate

@@ -15,8 +15,8 @@ android {
         applicationId "com.garsal.stepinj"
         minSdk 26
         targetSdk 36
-        versionCode 18
-        versionName "1.11.0"
+        versionCode 19
+        versionName "1.12.0"
     }
 
     // Le pagine HTML scelgono fra dev e produzione dall'hostname (_IS_DEV); qui un
@@ -79,4 +79,11 @@ dependencies {
     // Wi‑Fi e celle vere e ogni tanto riporta il telefono dov'è davvero. Serve la
     // sua modalità mock (`setMockMode`), che sta solo in questa libreria.
     implementation 'com.google.android.gms:play-services-location:21.3.0'
+
+    // 🚶 A spasso: la mappa di OpenStreetMap dentro l'app, senza nessuna chiave.
+    implementation 'org.osmdroid:osmdroid-android:6.1.20'
+
+    // I test di Strade.kt girano sul PC, dove `org.json` di Android è un guscio vuoto.
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
