@@ -57,6 +57,14 @@ object MockStato {
     val posizione = MutableStateFlow<Punto?>(null)
     /** La strada appena fatta, per disegnarla sulla mappa. */
     val traccia = MutableStateFlow<List<Punto>>(emptyList())
+    /** Dove andare al prossimo incrocio, dal 🧭 pannello; `null` = a caso. */
+    val guida = MutableStateFlow<Direzione?>(null)
+    /** Girarsi adesso. Lo rimette a `false` chi lo esegue. */
+    val dietrofront = MutableStateFlow(false)
+    /** ⏸ Fermi dove si è: la posizione si riscrive ma non avanza, e i passi nemmeno. */
+    val pausa = MutableStateFlow(false)
+    /** Il pannello va mostrato (interruttore acceso E permesso concesso). */
+    val pannello = MutableStateFlow(false)
 }
 
 /** Una lista di coordinate con un nome. L'id non cambia rinominandola. */
@@ -64,7 +72,10 @@ data class Lista(val id: String, val nome: String)
 
 /** Le quattro frecce. */
 enum class Direzione(val etichetta: String) {
-    NORD("⬆️ N"), SUD("⬇️ S"), OVEST("⬅️ O"), EST("➡️ E")
+    NORD("⬆️ N"), SUD("⬇️ S"), OVEST("⬅️ O"), EST("➡️ E");
+
+    /** Gradi da nord, in senso orario. */
+    val gradi: Double get() = when (this) { NORD -> 0.0; EST -> 90.0; SUD -> 180.0; OVEST -> 270.0 }
 }
 
 object MockGps {
@@ -80,6 +91,9 @@ object MockGps {
     private const val CHIAVE_METRI = "mock_metri"
     private const val CHIAVE_PARTENZA = "spasso_partenza"
     private const val CHIAVE_MINUTI_SPASSO = "spasso_minuti"
+    private const val CHIAVE_PANNELLO = "spasso_pannello"
+    private const val CHIAVE_PANNELLO_X = "spasso_pannello_x"
+    private const val CHIAVE_PANNELLO_Y = "spasso_pannello_y"
 
     /** Quanto dura un giro se nessuno l'ha ancora deciso. */
     const val SECONDI_DI_PARTENZA = 5
@@ -130,6 +144,20 @@ object MockGps {
 
     fun salvaPartenza(ctx: Context, p: Punto) {
         prefs(ctx).edit().putString(CHIAVE_PARTENZA, p.chiave()).apply()
+    }
+
+    fun leggiPannello(ctx: Context): Boolean = prefs(ctx).getBoolean(CHIAVE_PANNELLO, false)
+
+    fun salvaPannello(ctx: Context, acceso: Boolean) {
+        prefs(ctx).edit().putBoolean(CHIAVE_PANNELLO, acceso).apply()
+    }
+
+    /** Dove l'utente ha lasciato il pannello, in pixel. */
+    fun leggiPostoPannello(ctx: Context): Pair<Int, Int> =
+        prefs(ctx).getInt(CHIAVE_PANNELLO_X, 24) to prefs(ctx).getInt(CHIAVE_PANNELLO_Y, 400)
+
+    fun salvaPostoPannello(ctx: Context, x: Int, y: Int) {
+        prefs(ctx).edit().putInt(CHIAVE_PANNELLO_X, x).putInt(CHIAVE_PANNELLO_Y, y).apply()
     }
 
     fun leggiMinutiSpasso(ctx: Context): Int =

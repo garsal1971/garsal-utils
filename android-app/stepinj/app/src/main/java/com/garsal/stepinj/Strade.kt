@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlin.math.abs
 import kotlin.random.Random
 
 /**
@@ -153,6 +154,12 @@ class Passeggiata(
     /** I nodi da attraversare per arrivare alla prossima strada nuova. */
     private val via = ArrayDeque<Int>()
 
+    /**
+     * Dove andare al prossimo incrocio; eseguita, torna `null`.
+     * Una curva non è un incrocio: lì non c'è niente da scegliere e l'ordine aspetta.
+     */
+    var guida: Direzione? = null
+
     init {
         val intero = MockGps.distanza(rete.nodi[partenza.da], rete.nodi[partenza.a])
         val versoA = rete.uscita[partenza.a].compareTo(rete.uscita[partenza.da])
@@ -173,8 +180,19 @@ class Passeggiata(
 
     /** Arrivati in [n] da [dietro], dove si va. */
     private fun scegli(n: Int, dietro: Int): Int {
-        via.removeFirstOrNull()?.let { return it }
         val avanti = rete.vicini[n].filter { it != dietro }
+        // ⚠️ Prima di tutto il resto: chi guida vince sulle strade già fatte e sulla
+        // via che si stava seguendo. La strada da cui si arriva non si propone, per
+        // quella c'è il dietrofront.
+        val dove = guida
+        if (dove != null && avanti.size > 1) {
+            guida = null
+            via.clear()
+            return avanti.minBy { v ->
+                abs((versoDi(n, v) - dove.gradi + 540.0) % 360.0 - 180.0)
+            }
+        }
+        via.removeFirstOrNull()?.let { return it }
         // Il dietrofront per ultimo: solo se una strada nuova c'è ma si raggiunge
         // soltanto così. In fondo a un vicolo è l'unica via, e si prova subito.
         for (mai in if (avanti.isEmpty()) listOf(-1) else listOf(dietro, -1)) {
@@ -193,6 +211,40 @@ class Passeggiata(
         return if (avanti.isEmpty()) dietro else avanti[caso.nextInt(avanti.size)]
     }
 
+    /**
+     * Da che parte porta la strada che da [n] comincia verso [v], in gradi da nord.
+     *
+     * ⚠️ Si guarda una ventina di metri più in là e non il primo tratto: in
+     * OpenStreetMap un incrocio comincia spesso con un pezzetto di due metri storto.
+     */
+    private fun versoDi(n: Int, v: Int): Double {
+        var prima = n
+        var ora = v
+        var metri = MockGps.distanza(rete.nodi[n], rete.nodi[v])
+        while (metri < 20.0 && rete.vicini[ora].size == 2) {
+            val poi = rete.vicini[ora].first { it != prima }
+            if (poi == n) break
+            metri += MockGps.distanza(rete.nodi[ora], rete.nodi[poi])
+            prima = ora
+            ora = poi
+        }
+        return verso(rete.nodi[n], rete.nodi[ora])
+    }
+
+    private fun verso(p: Punto, q: Punto): Double {
+        val x = (q.lon - p.lon) * Math.cos(Math.toRadians(p.lat))
+        return (Math.toDegrees(Math.atan2(x, q.lat - p.lat)) + 360.0) % 360.0
+    }
+
+    /** Dietrofront, subito e dove si è. */
+    fun girati() {
+        val x = da
+        da = a
+        a = x
+        fatti = (lungo - fatti).coerceIn(0.0, lungo)
+        via.clear()
+    }
+
     // Due nodi possono avere le stesse coordinate: un tratto lungo zero non
     // consumerebbe metri, e un giro di quelli non finirebbe mai.
     private fun tratto() = MockGps.distanza(rete.nodi[da], rete.nodi[a]).coerceAtLeast(0.05)
@@ -201,12 +253,7 @@ class Passeggiata(
         RetePedonale.fra(rete.nodi[da], rete.nodi[a], (fatti / lungo).coerceIn(0.0, 1.0))
 
     /** Dove si sta guardando, in gradi da nord. */
-    fun direzione(): Float {
-        val p = rete.nodi[da]
-        val q = rete.nodi[a]
-        val x = (q.lon - p.lon) * Math.cos(Math.toRadians(p.lat))
-        return ((Math.toDegrees(Math.atan2(x, q.lat - p.lat)) + 360.0) % 360.0).toFloat()
-    }
+    fun direzione(): Float = verso(rete.nodi[da], rete.nodi[a]).toFloat()
 
     fun avanza(metri: Double): Punto {
         var restano = metri

@@ -110,11 +110,28 @@ class CamminataService : Service() {
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = s
         giro = s.launch {
-            val fine = System.currentTimeMillis() + minuti * 60_000L
+            var fine = System.currentTimeMillis() + minuti * 60_000L
             var prima = System.currentTimeMillis()
+            var rinnovo = 0L
             while (System.currentTimeMillis() < fine) {
                 delay(OGNI_MS)
                 val ora = System.currentTimeMillis()
+                // ⏸ In pausa dal pannello di «A spasso» (v1.13.0): niente metri, e i
+                // minuti che restano aspettano. La finestra della prossima scrittura
+                // riparte da qui, salvo passi ancora da scrivere che la vogliono intera.
+                if (MockStato.pausa.value) {
+                    fine += ora - prima
+                    prima = ora
+                    if (daScrivere < METRI_PER_PASSO) ultimaScrittura = ora
+                    if (ora >= rinnovo) {
+                        val vecchia = sveglia
+                        sveglia = Sveglia.prendi(this@CamminataService, "camminata", fine - ora + 10 * 60_000L)
+                        Sveglia.lascia(vecchia)
+                        rinnovo = ora + 5 * 60_000L
+                    }
+                    CamminataStato.messaggio.value = "In pausa."
+                    continue
+                }
                 // Il tempo vero trascorso e non i 5 s nominali: un telefono che dorme
                 // ritarda i giri, e i metri devono seguire l'orologio.
                 val metri = velocita * (minOf(ora, fine) - prima) / 1000.0

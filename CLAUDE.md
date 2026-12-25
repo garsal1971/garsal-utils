@@ -494,6 +494,15 @@ nella scheda 📍: ⚡ Vai continua a usare l'elenco.
 - ⚠️ **La velocità è quella della camminata 👣** (`camminata_kmh`), riletta ogni secondo:
   un cursore suo darebbe passi e strada che non tornano. La durata invece è sua
   (`spasso_minuti`). A spasso la 👣 parte **anche senza elenco**.
+- **🧭 Il pannello sopra le altre app** (v1.13.0, `Pannello.kt`): N/S/E/O, ↩, ⏸, ■, da
+  trascinare e da ridurre a una bolla. Interruttore `spasso_pannello`, permesso
+  `SYSTEM_ALERT_WINDOW` concesso a mano. Scrive solo in `MockStato` (`guida`,
+  `dietrofront`, `pausa`) e il giro del servizio legge al secondo dopo.
+  ⚠️ L'ordine N/S/E/O vale al **prossimo incrocio** — una curva non lo consuma — e vince
+  sulle strade già fatte; la strada da cui si arriva non si propone, per quella c'è ↩.
+  ⚠️ **⏸ e ■ del pannello comandano anche la 👣**, unica eccezione alla regola che
+  fermarne una non ferma l'altra: in pausa i passi continuerebbero da fermi. Per la
+  stessa ragione *Ferma* **in pausa** ferma tutt'e due da qualunque parte arrivi.
 - **La mappa è osmdroid**, in una finestra sua: dentro la scheda, che scorre, il dito
   sposterebbe la pagina. ⚠️ `userAgentValue` va impostato **prima** di creare la
   `MapView`, o i server delle mattonelle rifiutano e la mappa resta grigia.

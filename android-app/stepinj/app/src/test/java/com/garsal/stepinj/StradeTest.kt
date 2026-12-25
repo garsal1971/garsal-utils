@@ -114,6 +114,41 @@ class StradeTest {
         }
     }
 
+    @Test fun allIncrocioVaDoveGliSiDice() {
+        val rete = griglia()
+        // Da (100,150) verso l'incrocio di (100,100) o (100,200): si chiede sempre est.
+        for (seme in 1..20) {
+            val w = Passeggiata(rete, rete.aggancia(p(100, 150))!!, Random(seme))
+            w.guida = Direzione.EST
+            w.avanza(40.0)
+            assertEquals(Direzione.EST, w.guida)
+            w.avanza(30.0)
+            assertEquals(null, w.guida)
+            assertEquals(90f, w.direzione(), 1f)
+            // Anche su una strada già fatta: giro dell'isolato e di nuovo est.
+            w.girati()
+            assertEquals(270f, w.direzione(), 1f)
+        }
+    }
+
+    @Test fun ilDietrofrontNonSpostaEUnaCurvaNonConsumaLOrdine() {
+        val rete = StradeOsm.leggi(risposta(
+            via(1, "\"highway\":\"path\"", 1L to p(0, 0), 2L to p(200, 0), 3L to p(200, 200), 4L to p(400, 200)),
+            via(2, "\"highway\":\"path\"", 3L to p(200, 200), 5L to p(200, 400)),
+        ), centro)
+        val w = Passeggiata(rete, rete.aggancia(p(100, 0))!!, Random(1))
+        if (w.direzione() > 180) w.girati()
+        val qui = w.posizione()
+        w.girati(); w.girati()
+        assertEquals(0.0, MockGps.distanza(qui, w.posizione()), 0.01)
+        w.guida = Direzione.NORD
+        w.avanza(200.0)
+        assertEquals("la curva ha consumato l'ordine", Direzione.NORD, w.guida)
+        w.avanza(150.0)
+        assertEquals(null, w.guida)
+        assertEquals(0.0, MockGps.distanza(w.posizione(), p(200, 250)), 1.0)
+    }
+
     @Test fun scartaDivietiEAutostrade() {
         fun rete(tag: String) = StradeOsm.leggi(risposta(via(1, tag, 1L to p(0, 0), 2L to p(400, 0))), centro).aggancia(centro)
         assertNotNull(rete("\"highway\":\"residential\""))

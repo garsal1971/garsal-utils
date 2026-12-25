@@ -36,6 +36,8 @@
     <!-- La notifica del servizio, da Android 13 in poi. Negata, il mock parte
          lo stesso — ma sparisce il tasto Ferma da fuori dall'app. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 🧭 v1.13.0: il pannellino di «A spasso» sopra le altre app. Si concede a mano. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 🔋 v1.10.0: processore sveglio durante camminata e mock, e la richiesta di
          escludere StepInj dal risparmio energetico. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
