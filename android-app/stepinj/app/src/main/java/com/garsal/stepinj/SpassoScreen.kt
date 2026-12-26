@@ -228,7 +228,7 @@ private fun FinestraMappa(
                             else -> "Partenza scelta. Tocca altrove per spostarla."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 3,
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(
