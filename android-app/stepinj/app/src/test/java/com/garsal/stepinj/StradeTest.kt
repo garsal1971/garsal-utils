@@ -149,6 +149,69 @@ class StradeTest {
         assertEquals(0.0, MockGps.distanza(w.posizione(), p(200, 250)), 1.0)
     }
 
+    /** Un finto Overpass: risponde coi codici dati, uno per richiesta, l'ultimo per sempre. */
+    private fun conServer(vararg codici: Int, prova: (String, () -> Int) -> Unit) {
+        val corpo = risposta(via(1, "\"highway\":\"residential\"", 1L to p(0, 0), 2L to p(400, 0))).toByteArray()
+        var chiamate = 0
+        val s = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) {
+                val c = runCatching { s.accept() }.getOrNull() ?: break
+                c.use {
+                    val dentro = c.getInputStream().bufferedReader()
+                    val testata = generateSequence { dentro.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    val lungo = testata.first { it.startsWith("Content-Length", true) }.substringAfter(":").trim().toInt()
+                    repeat(lungo) { dentro.read() }
+                    val codice = codici[minOf(chiamate++, codici.size - 1)]
+                    val dati = if (codice == 200) corpo else ByteArray(0)
+                    c.getOutputStream().apply {
+                        write("HTTP/1.1 $codice x\r\nContent-Length: ${dati.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(dati)
+                        flush()
+                    }
+                }
+            }
+        }
+        try { prova("http://127.0.0.1:${s.localPort}/") { chiamate } } finally { s.close() }
+    }
+
+    private fun cartella() = java.nio.file.Files.createTempDirectory("strade").toFile()
+
+    @Test fun insisteFinoAQuandoIlServerSiLibera() = conServer(504, 429, 504, 200) { url, chiamate ->
+        val avvisi = mutableListOf<String>()
+        val rete = kotlinx.coroutines.runBlocking {
+            StradeOsm.scarica(centro, cartella(), listOf(url, url), 5_000, 10) { avvisi.add(it) }
+        }
+        assertEquals(2, rete.nodi.size)
+        assertEquals(4, chiamate())
+        assertEquals(3, avvisi.size)
+    }
+
+    @Test fun laZonaGiaScaricataNonSiRichiede() = conServer(200, 504) { url, chiamate ->
+        val dove = cartella()
+        fun vai(q: Punto) = kotlinx.coroutines.runBlocking { StradeOsm.scarica(q, dove, listOf(url), 50, 10) }
+        vai(centro)
+        assertEquals(2, vai(p(300, 0)).nodi.size)
+        assertEquals(1, chiamate())
+        // Scaduta: si chiede di nuovo, e se il server non risponde vale ancora quella.
+        dove.listFiles()!!.forEach { it.setLastModified(1_000) }
+        assertEquals(2, vai(centro).nodi.size)
+        assertTrue(chiamate() > 1)
+        // Un'altra zona non si riusa, e l'errore dice chi ha risposto cosa.
+        val e = assertThrows(IllegalStateException::class.java) { vai(p(900, 0)) }
+        assertTrue(e.message!!, "127.0.0.1: occupato (504)" in e.message!!)
+        // Una zona rovinata si butta invece di bloccare.
+        dove.listFiles()!!.forEach { it.writeText("rotto"); it.setLastModified(System.currentTimeMillis()) }
+        assertThrows(IllegalStateException::class.java) { vai(centro) }
+        assertEquals(0, dove.listFiles()!!.size)
+    }
+
+    @Test fun laDomandaDichiaraQuantoServe() {
+        val d = StradeOsm.domanda(centro)
+        assertTrue(d, d.startsWith("[out:json][timeout:20][maxsize:67108864];way(44.480525,11.32"))
+        assertTrue(d, d.endsWith("|cycleway)$\"];out geom qt;"))
+    }
+
     @Test fun scartaDivietiEAutostrade() {
         fun rete(tag: String) = StradeOsm.leggi(risposta(via(1, tag, 1L to p(0, 0), 2L to p(400, 0))), centro).aggancia(centro)
         assertNotNull(rete("\"highway\":\"residential\""))

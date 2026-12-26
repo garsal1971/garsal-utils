@@ -19,6 +19,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -228,7 +229,10 @@ class MockGpsService : Service() {
         scope = s
         s.launch {
             val passeggiata = try {
-                val rete = StradeOsm.scarica(partenza)
+                val rete = StradeOsm.scarica(partenza, java.io.File(filesDir, "strade")) {
+                    // Fermata nel frattempo: un avviso tardivo coprirebbe «fermata».
+                    if (isActive) MockStato.messaggio.value = it
+                }
                 val inizio = rete.aggancia(partenza)
                 check(inizio != null && inizio.distanza <= LONTANO_METRI) {
                     "Vicino a quel punto non ci sono strade da fare a piedi."

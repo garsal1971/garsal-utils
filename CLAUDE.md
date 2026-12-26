@@ -479,7 +479,12 @@ scegliendo **a caso** a ogni incrocio fra le strade nuove. Vive in `Strade.kt` (
 nella scheda 📍: ⚡ Vai continua a usare l'elenco.
 
 - **Le strade arrivano da Overpass** (OpenStreetMap), entro `RAGGIO_METRI` (1500 m), una
-  volta sola alla partenza: poi la rete non serve più. Due server, il secondo di ripiego.
+  volta sola alla partenza: poi la rete non serve più. Tre server, a giro per un minuto
+  (v1.13.1): sono pubblici, e carichi rispondono 429 o 504.
+  ⚠️ `timeout` e `maxsize` nella domanda servono a **farsi accettare**: è da quelli che un
+  server carico decide, e senza valgono 180 s e 512 MB.
+- **Le zone scaricate restano sul telefono** (`filesDir/strade`, le ultime 20): ripartendo
+  entro 500 m si riusano per 30 giorni, e anche scadute se non risponde nessun server.
   ⚠️ Un errore di Overpass può arrivare **con un 200** e la spiegazione in `remark`.
 - ⚠️ **Il mock si accende dopo aver scaricato le strade**: prima, senza rete, resterebbe
   una posizione finta che nessuno muove.

@@ -1,13 +1,16 @@
 package com.garsal.stepinj
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -276,11 +279,24 @@ object StradeOsm {
 
     const val RAGGIO_METRI = 1500
 
-    // Due, perché il primo quando è carico risponde 429 o 504: si passa all'altro.
+    /**
+     * I server, in ordine. Sono pubblici e gratuiti, e quando sono carichi rispondono
+     * 429 o 504: nessuno dei tre, da solo, basta. L'ultimo (VK Maps) è di riserva.
+     */
     private val SERVER = listOf(
         "https://overpass-api.de/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     )
+
+    /** Per quanto si insiste, e quanto si aspetta fra un giro di server e l'altro. */
+    private const val INSISTI_MS = 60_000L
+    private const val PAUSA_MS = 10_000L
+
+    /** Una zona scaricata si riusa se si riparte entro tanti metri dal suo centro. */
+    private const val STESSA_ZONA_METRI = 500.0
+    private const val SCADE_MS = 30L * 24 * 60 * 60 * 1000
+    private const val ZONE_MAX = 20
 
     /** ⚠️ Le autostrade e le superstrade (`motorway`, `trunk`) non ci sono, di proposito. */
     private val A_PIEDI = setOf(
@@ -289,22 +305,100 @@ object StradeOsm {
         "path", "track", "steps", "road",
     )
 
-    fun domanda(p: Punto): String =
-        "[out:json][timeout:25];" +
-            "way(around:$RAGGIO_METRI,${p.chiave()})[\"highway\"~\"^(${(A_PIEDI + "cycleway").joinToString("|")})$\"];" +
+    /**
+     * ⚠️ `timeout` e `maxsize` non sono solo limiti: il server carico decide da QUESTI
+     * numeri se accettare la richiesta, e senza dichiararli ne conta 180 secondi e
+     * 512 MB. Un riquadro costa anche meno di un cerchio; gli angoli li taglia [leggi].
+     */
+    fun domanda(p: Punto): String {
+        val n = MockGps.sposta(p, Direzione.NORD, RAGGIO_METRI).lat
+        val s = MockGps.sposta(p, Direzione.SUD, RAGGIO_METRI).lat
+        val e = MockGps.sposta(p, Direzione.EST, RAGGIO_METRI).lon
+        val o = MockGps.sposta(p, Direzione.OVEST, RAGGIO_METRI).lon
+        val riquadro = "%.6f,%.6f,%.6f,%.6f".format(java.util.Locale.US, s, o, n, e)
+        return "[out:json][timeout:20][maxsize:67108864];" +
+            "way($riquadro)[\"highway\"~\"^(${(A_PIEDI + "cycleway").joinToString("|")})$\"];" +
             "out geom qt;"
+    }
 
-    /** Scarica la rete attorno a [p]. Solleva un'eccezione con una frase da mostrare. */
-    suspend fun scarica(p: Punto): RetePedonale = withContext(Dispatchers.IO) {
-        var ultimo = "nessuna risposta"
-        for (s in SERVER) {
-            currentCoroutineContext().ensureActive()
-            val esito = runCatching { leggi(chiedi(s, domanda(p)), p) }
-            currentCoroutineContext().ensureActive()
-            esito.onSuccess { return@withContext it }
-            ultimo = esito.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName } ?: ultimo
+    /**
+     * La rete attorno a [p]: dalle zone già scaricate in [cartella], o dai server.
+     *
+     * Riprova per circa un minuto, dicendolo con [avvisa]. Se non risponde nessuno si
+     * usa anche una zona scaduta — le strade di due mesi fa sono quasi tutte ancora lì —
+     * e senza nemmeno quella solleva un'eccezione con una frase da mostrare.
+     */
+    suspend fun scarica(
+        p: Punto,
+        cartella: File,
+        server: List<String> = SERVER,
+        insistiMs: Long = INSISTI_MS,
+        pausaMs: Long = PAUSA_MS,
+        avvisa: (String) -> Unit = {},
+    ): RetePedonale = withContext(Dispatchers.IO) {
+        daZona(p, cartella, SCADE_MS)?.let { return@withContext it }
+
+        val errori = LinkedHashMap<String, String>()
+        val basta = System.currentTimeMillis() + insistiMs
+        var giro = 1
+        while (true) {
+            for (s in server) {
+                ensureActive()
+                val esito = runCatching {
+                    val testo = chiedi(s, domanda(p))
+                    leggi(testo, p) to testo
+                }
+                ensureActive()
+                esito.onSuccess { (rete, testo) ->
+                    salvaZona(p, testo, cartella)
+                    return@withContext rete
+                }
+                val e = esito.exceptionOrNull()
+                errori[URL(s).host] = when (e) {
+                    is java.net.SocketTimeoutException -> "non risponde"
+                    is java.net.UnknownHostException -> "irraggiungibile (c'è rete?)"
+                    else -> e?.message ?: "errore"
+                }
+                avvisa("Server delle strade occupato, riprovo… (giro $giro)")
+            }
+            if (System.currentTimeMillis() + pausaMs >= basta) break
+            delay(pausaMs)
+            giro++
         }
-        throw IllegalStateException("Non riesco a scaricare le strade: $ultimo")
+        daZona(p, cartella, Long.MAX_VALUE) ?: throw IllegalStateException(
+            "Non riesco a scaricare le strade. Riprova fra qualche minuto. " +
+                errori.entries.joinToString("; ") { "${it.key}: ${it.value}" }
+        )
+    }
+
+    // ── Le zone già scaricate ────────────────────────────────────────────────
+    // Un file compresso per zona, col centro nel nome: «44.494000,11.343000.gz».
+
+    private fun daZona(p: Punto, cartella: File, scade: Long): RetePedonale? =
+        cartella.listFiles { f -> f.name.endsWith(".gz") }.orEmpty()
+            .mapNotNull { f -> MockGps.puntoDa(f.name.removeSuffix(".gz"))?.let { it to f } }
+            .filter { (c, f) ->
+                MockGps.distanza(c, p) <= STESSA_ZONA_METRI &&
+                    System.currentTimeMillis() - f.lastModified() < scade
+            }
+            .sortedBy { (c, _) -> MockGps.distanza(c, p) }
+            .firstNotNullOfOrNull { (c, f) ->
+                runCatching { leggi(GZIPInputStream(f.inputStream()).bufferedReader().use { it.readText() }, c) }
+                    .onFailure { f.delete() }   // illeggibile: tenerla vorrebbe dire inciamparci sempre
+                    .getOrNull()
+            }
+
+    /** Non riuscire a salvarla non è un guasto: la passeggiata parte lo stesso. */
+    private fun salvaZona(p: Punto, testo: String, cartella: File) {
+        runCatching {
+            cartella.mkdirs()
+            // Prima di fianco e poi al suo posto: interrotta a metà, non resta una zona tronca.
+            val prova = File(cartella, "nuova.tmp")
+            GZIPOutputStream(prova.outputStream()).bufferedWriter().use { it.write(testo) }
+            prova.renameTo(File(cartella, p.chiave() + ".gz"))
+            cartella.listFiles { f -> f.name.endsWith(".gz") }.orEmpty()
+                .sortedByDescending { it.lastModified() }.drop(ZONE_MAX).forEach { it.delete() }
+        }
     }
 
     private fun chiedi(server: String, domanda: String): String {
@@ -312,13 +406,18 @@ object StradeOsm {
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 10_000
-            c.readTimeout = 40_000
+            c.readTimeout = 30_000
             c.doOutput = true
             // Overpass rifiuta chi non dice chi è.
             c.setRequestProperty("User-Agent", "StepInj")
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             c.outputStream.use { it.write(("data=" + URLEncoder.encode(domanda, "UTF-8")).toByteArray()) }
-            check(c.responseCode == 200) { "il server ha risposto ${c.responseCode}" }
+            check(c.responseCode == 200) { 
+                when (c.responseCode) {
+                    429, 503, 504 -> "occupato (${c.responseCode})"
+                    else -> "errore ${c.responseCode}"
+                }
+             }
             return c.inputStream.bufferedReader().use { it.readText() }
         } finally {
             c.disconnect()
@@ -331,7 +430,7 @@ object StradeOsm {
         // ⚠️ Un errore di Overpass arriva con un 200 e la spiegazione in `remark`: a
         // non guardarlo si prenderebbe per buona una rete a metà.
         val nota = radice.optString("remark")
-        check("error" !in nota) { "il server delle strade non ce l'ha fatta" }
+        check("error" !in nota) { "non ce l'ha fatta" }
 
         val indice = HashMap<Long, Int>()
         val nodi = ArrayList<Punto>()
